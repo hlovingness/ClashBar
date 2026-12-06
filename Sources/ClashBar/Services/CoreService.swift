@@ -19,6 +19,37 @@ protocol MihomoControlling: AnyObject, Sendable {
     func stopAsync() async
     @discardableResult
     func restartAsync(configPath: String, controller: String) async throws -> CoreLifecycleStatus
+
+    func validateConfig(configPath: String) async throws
+    @discardableResult
+    func start(configPath: String, controller: String) async throws -> CoreLifecycleStatus
+    func stopImmediately()
+    @discardableResult
+    func restart(configPath: String, controller: String) async throws -> CoreLifecycleStatus
+}
+
+extension MihomoControlling {
+    func validateConfig(configPath: String) async throws {
+        try await self.validateConfigAsync(configPath: configPath)
+    }
+
+    @discardableResult
+    func start(configPath: String, controller: String) async throws -> CoreLifecycleStatus {
+        try await self.startAsync(configPath: configPath, controller: controller)
+    }
+
+    func stopImmediately() {
+        self.stop()
+    }
+
+    func stop() async {
+        await self.stopAsync()
+    }
+
+    @discardableResult
+    func restart(configPath: String, controller: String) async throws -> CoreLifecycleStatus {
+        try await self.restartAsync(configPath: configPath, controller: controller)
+    }
 }
 
 enum MihomoBinaryResolutionError: LocalizedError {
@@ -54,6 +85,38 @@ enum MihomoConfigValidationError: LocalizedError {
             }
             return normalizedDetails
         }
+    }
+}
+
+private final class LogFloodGate: @unchecked Sendable {
+    private let maxLinesPerWindow = 200
+    private let windowNanoseconds: UInt64 = 1_000_000_000
+    private var windowStart: UInt64 = 0
+    private var emitted = 0
+    private var dropped = 0
+    private var lastLine: String?
+
+    func accept(_ lines: [String], now: UInt64 = DispatchTime.now().uptimeNanoseconds) -> [String] {
+        var accepted: [String] = []
+        for line in lines {
+            if now &- self.windowStart >= self.windowNanoseconds {
+                if self.dropped > 0 {
+                    accepted.append("[mihomo log] dropped \(self.dropped) flooding lines")
+                }
+                self.windowStart = now
+                self.emitted = 0
+                self.dropped = 0
+                self.lastLine = nil
+            }
+            guard line != self.lastLine, self.emitted < self.maxLinesPerWindow else {
+                self.dropped += 1
+                continue
+            }
+            self.lastLine = line
+            self.emitted += 1
+            accepted.append(line)
+        }
+        return accepted
     }
 }
 
@@ -621,6 +684,7 @@ final class MihomoProcessManager: MihomoControlling, @unchecked Sendable {
 
     private func wireLogPipe(_ handle: FileHandle) {
         let accumulator = LineAccumulator()
+        let gate = LogFloodGate()
         handle.readabilityHandler = { [weak self] readable in
             let data = readable.availableData
             if data.isEmpty {
@@ -629,7 +693,7 @@ final class MihomoProcessManager: MihomoControlling, @unchecked Sendable {
                 }
                 return
             }
-            for line in accumulator.append(data) {
+            for line in gate.accept(accumulator.append(data)) {
                 self?.onLog?(line)
             }
         }
@@ -642,48 +706,5 @@ final class MihomoProcessManager: MihomoControlling, @unchecked Sendable {
         self.stderrHandle?.closeFile()
         self.stdoutHandle = nil
         self.stderrHandle = nil
-    }
-}
-
-@MainActor
-final class DefaultCoreRepository: CoreRepository {
-    private let processManager: any MihomoControlling
-
-    init(processManager: any MihomoControlling) {
-        self.processManager = processManager
-    }
-
-    var status: CoreLifecycleStatus {
-        self.processManager.status
-    }
-
-    var isRunning: Bool {
-        self.processManager.isRunning
-    }
-
-    var detectedBinaryPath: String? {
-        self.processManager.detectedBinaryPath
-    }
-
-    func validateConfig(configPath: String) async throws {
-        try await self.processManager.validateConfigAsync(configPath: configPath)
-    }
-
-    @discardableResult
-    func start(configPath: String, controller: String) async throws -> CoreLifecycleStatus {
-        try await self.processManager.startAsync(configPath: configPath, controller: controller)
-    }
-
-    func stop() async {
-        await self.processManager.stopAsync()
-    }
-
-    func stopImmediately() {
-        self.processManager.stop()
-    }
-
-    @discardableResult
-    func restart(configPath: String, controller: String) async throws -> CoreLifecycleStatus {
-        try await self.processManager.restartAsync(configPath: configPath, controller: controller)
     }
 }

@@ -9,7 +9,7 @@
 "ui.log_filter.info" = "Info";
 "ui.log_filter.warning" = "Warning";
 "ui.log_filter.error" = "Error";
-"ui.log_source.all" = "All Sources";
+"ui.log_source.all" = "All";
 "ui.log_source.clashbar" = "ClashBar";
 "ui.log_source.mihomo" = "Mihomo";
 
@@ -25,6 +25,8 @@
 "ui.action.hide_hidden_proxy_groups" = "Hide hidden proxy groups";
 "ui.action.sort_nodes_by_latency" = "Sort Nodes by Latency";
 "ui.action.sort_nodes_default" = "Default Node Order";
+"ui.action.show_latency_history" = "Show Last 4 Latencies";
+"ui.action.hide_latency_history" = "Show Latest Latency Only";
 "ui.action.refresh" = "Refresh";
 "ui.action.expand" = "Expand";
 "ui.action.collapse" = "Collapse";
@@ -48,7 +50,6 @@
 "ui.action.open_core_directory" = "Open Core Directory";
 "ui.action.enable_tun" = "Enable TUN Mode";
 "ui.action.disable_tun" = "Disable TUN Mode";
-"ui.action.reload_config" = "Reload Config";
 "ui.action.upgrade_core" = "Upgrade Core";
 
 "ui.mode.rule" = "Rule";
@@ -76,6 +77,7 @@
 "ui.quick.switch_config" = "Switch Config";
 "ui.quick.system_proxy" = "System Proxy";
 "ui.quick.tun_mode" = "TUN Mode";
+"ui.quick.tun_stack_switch_hint" = "Double-click to switch TUN stack";
 "ui.quick.copy_terminal" = "Copy Terminal Command";
 "ui.quick.copy_terminal_current_endpoint" = "Copy Current Endpoint Command";
 "ui.quick.reload_config_list" = "Reload Config List";
@@ -100,6 +102,8 @@
 "ui.quick.ssid.disable_auto_switch" = "Disable Wi-Fi Auto Switch";
 "ui.quick.ssid.usage_hint" = "After enabling, right-click a config file to bind.";
 "ui.banner.ssid_strategy.title" = "ClashBar Config Auto Switch";
+"ui.banner.copied.title" = "Terminal Proxy Command Copied";
+"ui.banner.mode.title" = "Proxy Mode";
 "ui.system_proxy.remote_target_warning" = "System proxy currently points to a remote core. Make sure the remote endpoint remains reachable.";
 
 "ui.section.proxy_providers" = "Proxy Providers";
@@ -211,9 +215,9 @@
 "ui.common.unknown" = "--";
 "ui.common.timeout" = "Timeout";
 "ui.common.latency_ms" = "%dms";
-"ui.system_proxy.background_activity" = "Background";
-"ui.system_proxy.background_activity.allowed" = "Allowed";
-"ui.system_proxy.background_activity.blocked" = "Blocked";
+"ui.system_proxy.helper_install" = "Install";
+"ui.system_proxy.helper_install.ready" = "Installed";
+"ui.system_proxy.helper_install.missing" = "Not installed";
 "ui.system_proxy.helper_process" = "Helper";
 "ui.system_proxy.helper_process.running" = "Running";
 "ui.system_proxy.helper_process.stopped" = "Stopped";
@@ -244,23 +248,22 @@
 "app.system_proxy.error.invalid_port" = "Invalid proxy port";
 "app.system_proxy.error.helper_not_bundled" = "Privileged helper not found in app bundle. Use the packaged .app/.dmg build";
 "app.system_proxy.error.helper_install_location" = "Move ClashBar.app to /Applications and reopen it before enabling system proxy";
-"app.system_proxy.error.helper_needs_approval" = "Allow ClashBar background item in System Settings > General > Login Items, then try again";
-"app.system_proxy.error.helper_not_registered" = "Privileged helper is not registered";
-"app.system_proxy.error.helper_not_registered_with_detail" = "Privileged helper is not registered: %@";
-"app.system_proxy.error.helper_start_timed_out" = "Privileged helper startup timed out";
-"app.system_proxy.error.helper_invalid_signature" = "Privileged helper signature invalid: %@";
+"app.system_proxy.error.helper_not_registered" = "Privileged helper is not installed";
+"app.system_proxy.error.helper_start_timed_out" = "Privileged helper did not start. Allow it in System Settings > General > Login Items if macOS asks, then try again";
+"app.system_proxy.error.helper_authorization_cancelled" = "Administrator authorization was cancelled";
+"app.system_proxy.error.helper_install_failed" = "Failed to install privileged helper: %@";
 "app.system_proxy.error.helper_connection_failed" = "Failed to connect privileged helper: %@";
 "app.system_proxy.error.helper_operation_failed" = "Privileged helper operation failed: %@";
 "app.system_proxy.alert.invalid_host" = "Invalid proxy host";
 "app.system_proxy.alert.invalid_port" = "Invalid proxy port";
-"app.system_proxy.alert.background_activity_disabled" = "Background item not allowed";
-"app.system_proxy.alert.helper_not_registered" = "Helper not registered";
-"app.system_proxy.alert.helper_start_timed_out" = "Helper startup timed out";
+"app.system_proxy.alert.helper_not_registered" = "Helper not installed";
+"app.system_proxy.alert.helper_start_timed_out" = "Helper did not start";
+"app.system_proxy.alert.helper_authorization_cancelled" = "Administrator authorization cancelled";
+"app.system_proxy.alert.helper_install_failed" = "Helper install failed";
 "app.system_proxy.alert.helper_connection_failed" = "Helper connection failed";
 "app.system_proxy.alert.helper_operation_failed" = "System proxy operation failed";
 "app.system_proxy.alert.helper_install_location" = "Move ClashBar to /Applications first";
 "app.system_proxy.alert.helper_not_bundled" = "Helper missing from app bundle";
-"app.system_proxy.alert.helper_invalid_signature" = "Helper signature mismatch";
 "app.system_proxy.alert.unknown" = "System proxy operation failed";
 "app.tun.error.binary_not_found" = "No mihomo core was found. Copy an executable named \"mihomo\" to %@ first.";
 "app.tun.error.permission_missing" = "TUN mode requires root + setuid permissions on mihomo binary.";
@@ -269,6 +272,7 @@
 "app.tun.error.permission_verify_failed" = "TUN permissions were not applied successfully.";
 "app.tun.error.runtime_state_mismatch" = "TUN mode did not take effect after core restart.";
 "app.tun.error.patch_failed" = "Failed to patch TUN runtime config: %@";
+"app.tun.mips_requires_upgrade" = "The mips stack requires mihomo core v%@ or newer. Please upgrade the core first.";
 "app.config.remote_import.prompt" = "Enter the subscription URL and file name.";
 "app.config.import.overwrite.title" = "Config already exists: %@";
 "app.config.import.overwrite.message" = "Do you want to overwrite the existing config file?";
@@ -350,6 +354,7 @@
 "log.system_proxy.startup_repair_failed" = "Startup system proxy check failed: %@";
 "log.system_proxy.helper_failed" = "System proxy helper unhealthy: %@";
 "log.tun.toggled" = "TUN mode %@";
+"log.tun.stack_changed" = "TUN stack switched to %@";
 "log.tun.enabled" = "enabled";
 "log.tun.disabled" = "disabled";
 "log.tun.toggle_failed" = "TUN mode toggle failed: %@";
@@ -362,8 +367,6 @@
 "log.config.changed_restart" = "Config changed, restarting core";
 "log.providers.fetch_proxy_failed" = "Providers refresh: fetch proxy providers failed: %@";
 "log.providers.fetch_rule_failed" = "Providers refresh: fetch rule providers failed: %@";
-"log.providers.config_reload_success" = "Providers refresh: config force reload success";
-"log.providers.config_reload_failed" = "Providers refresh: config force reload failed: %@";
 "log.providers.proxy_update_failed" = "Providers refresh: proxy provider update failed (%@): %@";
 "log.providers.rule_update_failed" = "Providers refresh: rule provider update failed (%@): %@";
 "log.providers.api_unavailable" = "Providers refresh skipped: API unavailable (%@)";

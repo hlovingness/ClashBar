@@ -58,9 +58,9 @@
 
 ## ✨ 特点
 
-- 🪶 **轻量**：含 Core 约 15 MB 内；去掉 Core 约 3 MB 内
+- 🪶 **轻量**：去掉 Core 约 3 MB 内
 - 🧭 **菜单栏优先**：配置导入/更新、节点切换、延迟测试、规则与连接排障
-- 🔐 **系统集成**：系统代理、开机启动、Keychain 敏感信息
+- 🔐 **系统集成**：系统代理、开机启动
 - 📊 **可观测**：实时流量、连接、内存、日志过滤
 - 🌍 **中英双语**：简体中文 / English
 
@@ -69,7 +69,6 @@
 | 客户端                 |     体积 |
 | ---------------------- | -------: |
 | ClashBar.app (No Core) |     3 MB |
-| ClashBar.app           |  14.2 MB |
 | ClashMac.app           |  75.2 MB |
 | Clash Verge.app        | 128.4 MB |
 | Clash Party.app        | 496.7 MB |
@@ -96,9 +95,9 @@ brew uninstall --zap --cask clashbar
 > [!IMPORTANT]
 >
 > - ⚠️ 同一时间只让一个 mihomo / Clash 系客户端接管系统代理。
-> - 📂 系统代理依赖打包后的 `.app` 与登录项授权；请放到 `/Applications` 后再使用。
-> - 🔑 首次开启系统代理或开机启动时，在 **系统设置 → 通用 → 登录项** 允许 ClashBar。
-> - 🔄 开关异常时，先在登录项中关闭再打开 ClashBar 后台项目，或在应用内 `Restart` 内核。
+> - 📂 系统代理依赖打包后的 `.app`；请放到 `/Applications` 后再使用。
+> - 🔑 第一次开启系统代理时输入管理员密码。helper 会装到系统目录，之后更新 app 不会让它失效。开机启动仍需在登录项中允许 ClashBar。
+> - 🔄 系统代理开关异常时，在应用内重新打开一次；必要时 `Restart` 内核。若系统弹出后台项目提示，在登录项里允许该 helper。
 
 ## 🚀 快速上手
 
@@ -145,7 +144,8 @@ make dist WITH_CORE=1      # app + dmg
 ## 🙏 致谢
 
 感谢 [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo) 提供内核能力。
+感谢 [Linux DO](https://linux.do/) 社区的支持与帮助 🙏
 
 ## ⭐ Star 趋势
 
-[![Star History Chart](https://api.star-history.com/svg?repos=Sitoi/ClashBar&type=date&legend=top-left)](https://www.star-history.com/#Sitoi/ClashBar&type=date&legend=top-left)
+[![Star History Chart](https://star-history.dera.page/svg?repos=Sitoi/ClashBar&type=date&legend=top-left)](https://star-history.dera.page/#Sitoi/ClashBar&type=date&legend=top-left)

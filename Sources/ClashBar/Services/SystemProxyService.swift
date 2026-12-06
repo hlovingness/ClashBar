@@ -1,47 +1,62 @@
 import Foundation
-import os
 import ProxyHelperShared
 import Security
-import ServiceManagement
+
+enum SystemProxyHelperFailureReason: String, Equatable, Sendable {
+    case helperNotRegistered
+    case helperStartTimedOut
+    case helperConnectionFailed
+    case helperOperationFailed
+    case appNotInApplications
+    case helperNotBundled
+    case helperAuthorizationCancelled
+    case helperInstallFailed
+    case unknown
+}
+
+struct SystemProxyHelperHealthSnapshot: Equatable, Sendable {
+    let helperInstalled: Bool
+    let processRunning: Bool
+    let failureReason: SystemProxyHelperFailureReason?
+    let rawMessage: String?
+}
 
 enum SystemProxyServiceError: LocalizedError {
     case invalidHost
     case invalidPort
     case helperNotBundled
     case helperRequiresInstallToApplications
-    case helperNeedsApproval
-    case helperNotRegistered(String?)
+    case helperNotRegistered
     case helperStartTimedOut
-    case helperInvalidSignature(String)
+    case helperAuthorizationCancelled
+    case helperInstallFailed(String)
     case helperConnectionFailed(String)
     case helperOperationFailed(String)
 
     var errorDescription: String? {
         switch self {
         case .invalidHost:
-            return "Invalid proxy host."
+            "Invalid proxy host."
         case .invalidPort:
-            return "Invalid proxy port."
+            "Invalid proxy port."
         case .helperNotBundled:
-            return "Privileged helper not found in app bundle. Please rebuild and run the packaged app."
+            "Privileged helper not found in app bundle. Please rebuild and run the packaged app."
         case .helperRequiresInstallToApplications:
-            return "Privileged helper can only be installed from /Applications. " +
+            "Privileged helper can only be installed from /Applications. " +
                 "Move ClashBar.app to /Applications and reopen it."
-        case .helperNeedsApproval:
-            return "Privileged helper requires approval in System Settings > Login Items."
-        case let .helperNotRegistered(message):
-            if let message, !message.isEmpty {
-                return "Privileged helper is not registered: \(message)"
-            }
-            return "Privileged helper is not registered."
+        case .helperNotRegistered:
+            "Privileged helper is not installed."
         case .helperStartTimedOut:
-            return "Privileged helper did not start in time."
-        case let .helperInvalidSignature(message):
-            return "Privileged helper signature invalid: \(message)"
+            "Privileged helper did not start. " +
+                "Allow it in System Settings > General > Login Items if macOS asks, then try again."
+        case .helperAuthorizationCancelled:
+            "Administrator authorization was cancelled."
+        case let .helperInstallFailed(message):
+            "Failed to install privileged helper: \(message)"
         case let .helperConnectionFailed(message):
-            return "Failed to connect privileged helper: \(message)"
+            "Failed to connect privileged helper: \(message)"
         case let .helperOperationFailed(message):
-            return "Privileged helper operation failed: \(message)"
+            "Privileged helper operation failed: \(message)"
         }
     }
 }
@@ -77,53 +92,9 @@ struct SystemProxyService {
     private let helperLaunchRetryDelayNanoseconds: UInt64 = 250_000_000
     private let helperLaunchRetryAttempts = 4
 
-    private static let systemSettingsOpenGate = SystemSettingsOpenGate()
-
-    private final class SystemSettingsOpenGate: Sendable {
-        private let state = OSAllocatedUnfairLock(initialState: Date.distantPast)
-
-        func openIfNeeded(minimumInterval: TimeInterval) {
-            let shouldOpen = self.state.withLock { lastOpened in
-                let now = Date()
-                guard now.timeIntervalSince(lastOpened) >= minimumInterval else {
-                    return false
-                }
-                lastOpened = now
-                return true
-            }
-
-            if shouldOpen {
-                SMAppService.openSystemSettingsLoginItems()
-            }
-        }
-    }
-
-    private enum HelperRegistrationResult {
-        case ready
-        case needsApproval
-        case failed(String?)
-    }
-
-    func warmUpHelperIfPossible() async {
-        guard self.isHelperBundledInMainApp() else { return }
-        guard self.isRunningFromApplicationsDirectory() else { return }
-        do {
-            try self.validateHelperSigningRequirements()
-        } catch {
-            return
-        }
-
-        switch self.attemptHelperRegistration() {
-        case .ready:
-            _ = try? await self.triggerHelperDemandLaunchAndWait()
-        case .needsApproval, .failed:
-            return
-        }
-    }
-
-    func applySystemProxy(enabled: Bool, host: String, ports: SystemProxyPorts) async throws {
+    func apply(enabled: Bool, host: String, ports: SystemProxyPorts) async throws {
         try self.validateHost(host)
-        try await self.ensureHelperReadyForUse()
+        try await self.ensureHelperReadyForUse(installIfNeeded: true)
 
         if enabled {
             let resolvedPorts = try self.validateAndResolvePorts(ports, requiresEnabledPort: true)
@@ -142,13 +113,13 @@ struct SystemProxyService {
         }
     }
 
-    func isSystemProxyEnabled() async throws -> Bool {
-        try await self.ensureHelperReadyForUse()
+    func isEnabled() async throws -> Bool {
+        try await self.ensureHelperReadyForUse(installIfNeeded: false)
         return try await self.invokeStateQuery()
     }
 
-    func readSystemProxyActiveDisplay() async throws -> String? {
-        try await self.ensureHelperReadyForUse()
+    func readActiveDisplay() async throws -> String? {
+        try await self.ensureHelperReadyForUse(installIfNeeded: false)
         guard let target = try await self.invokeActiveTargetQuery() else {
             return nil
         }
@@ -156,12 +127,12 @@ struct SystemProxyService {
     }
 
     func readExceptionsList() async throws -> [String] {
-        try await self.ensureHelperReadyForUse()
+        try await self.ensureHelperReadyForUse(installIfNeeded: false)
         return try await self.invokeExceptionsQuery()
     }
 
     func setExceptionsList(_ exceptions: [String]) async throws {
-        try await self.ensureHelperReadyForUse()
+        try await self.ensureHelperReadyForUse(installIfNeeded: true)
         let serialized = self.serializeExceptions(exceptions)
         try await self.invokeMutation { helper, completion in
             helper.setSystemProxyExceptions(serializedExceptions: serialized, completion: completion)
@@ -169,49 +140,30 @@ struct SystemProxyService {
     }
 
     func readHelperHealthSnapshot() async -> SystemProxyHelperHealthSnapshot {
-        let registrationState = self.registrationState(from: self.helperService().status)
-        let backgroundActivityAllowed = registrationState != .requiresApproval
-
-        do {
-            let processRunning = try self.isHelperProcessRunning()
-            try self.validateHelperEnvironment()
-
-            switch registrationState {
-            case .enabled:
-                return SystemProxyHelperHealthSnapshot(
-                    registrationState: registrationState,
-                    backgroundActivityAllowed: backgroundActivityAllowed,
-                    processRunning: processRunning,
-                    failureReason: nil,
-                    rawMessage: nil)
-            case .requiresApproval:
-                let error = SystemProxyServiceError.helperNeedsApproval
-                return self.failedHealthSnapshot(
-                    registrationState: registrationState,
-                    backgroundActivityAllowed: backgroundActivityAllowed,
-                    processRunning: processRunning,
-                    error: error)
-            case .notRegistered, .unavailable:
-                let error = SystemProxyServiceError.helperNotRegistered(nil)
-                return self.failedHealthSnapshot(
-                    registrationState: registrationState,
-                    backgroundActivityAllowed: backgroundActivityAllowed,
-                    processRunning: processRunning,
-                    error: error)
+        var processRunning = (try? self.isHelperProcessRunning()) ?? false
+        guard ProxyHelperInstaller.installedHelperIsCurrent() else {
+            var error: Error = SystemProxyServiceError.helperNotRegistered
+            do {
+                try self.validateHelperEnvironment()
+            } catch let environmentError {
+                error = environmentError
             }
-        } catch {
-            return self.failedHealthSnapshot(
-                registrationState: registrationState,
-                backgroundActivityAllowed: backgroundActivityAllowed,
-                processRunning: false,
-                error: error)
+            return self.healthSnapshot(helperInstalled: false, processRunning: processRunning, error: error)
         }
+
+        if !processRunning {
+            processRunning = await (try? self.triggerHelperDemandLaunchAndWait()) ?? false
+        }
+        return self.healthSnapshot(
+            helperInstalled: true,
+            processRunning: processRunning,
+            error: processRunning ? nil : SystemProxyServiceError.helperStartTimedOut)
     }
 
-    func isSystemProxyConfigured(host: String, ports: SystemProxyPorts) async throws -> Bool {
+    func isConfigured(host: String, ports: SystemProxyPorts) async throws -> Bool {
         try self.validateHost(host)
         let resolvedPorts = try self.validateAndResolvePorts(ports, requiresEnabledPort: true)
-        try await self.ensureHelperReadyForUse()
+        try await self.ensureHelperReadyForUse(installIfNeeded: false)
         return try await self.invokeBooleanQuery { helper, completion in
             helper.isSystemProxyConfigured(
                 host: host,
@@ -262,74 +214,35 @@ struct SystemProxyService {
         try self.validateHelperSigningRequirements()
     }
 
-    private func ensureHelperReadyForUse() async throws {
+    private func ensureHelperReadyForUse(installIfNeeded: Bool) async throws {
+        if ProxyHelperInstaller.installedHelperIsCurrent() {
+            return
+        }
+        guard installIfNeeded else {
+            throw SystemProxyServiceError.helperNotRegistered
+        }
+
         try self.validateHelperEnvironment()
-        try self.ensureHelperRegistered()
-        try await self.ensureHelperProcessResponsive()
-    }
-
-    private func ensureHelperRegistered() throws {
-        if self.helperService().status == .enabled {
-            return
+        try await ProxyHelperInstaller.installBundledHelper()
+        guard ProxyHelperInstaller.installedHelperIsCurrent() else {
+            throw SystemProxyServiceError.helperInstallFailed("Helper version was not recorded.")
         }
-
-        switch self.attemptHelperRegistration() {
-        case .ready:
-            return
-        case .needsApproval:
-            self.openSystemSettingsLoginItemsIfNeeded()
-            throw SystemProxyServiceError.helperNeedsApproval
-        case let .failed(message):
-            let status = self.helperService().status
-            throw SystemProxyServiceError.helperNotRegistered(message ?? "status=\(status.rawValue)")
-        }
-    }
-
-    private func ensureHelperProcessResponsive() async throws {
-        if try self.isHelperProcessRunning() {
-            return
-        }
-
         if try await self.triggerHelperDemandLaunchAndWait() {
             return
         }
-
-        try await self.reregisterHelper()
-
-        if try await self.triggerHelperDemandLaunchAndWait() {
-            return
-        }
-
         throw SystemProxyServiceError.helperStartTimedOut
     }
 
-    private func registrationState(from status: SMAppService.Status) -> SystemProxyHelperRegistrationState {
-        switch status {
-        case .enabled:
-            .enabled
-        case .requiresApproval:
-            .requiresApproval
-        case .notRegistered:
-            .notRegistered
-        case .notFound:
-            .unavailable
-        @unknown default:
-            .unavailable
-        }
-    }
-
-    private func failedHealthSnapshot(
-        registrationState: SystemProxyHelperRegistrationState,
-        backgroundActivityAllowed: Bool,
+    private func healthSnapshot(
+        helperInstalled: Bool,
         processRunning: Bool,
-        error: Error) -> SystemProxyHelperHealthSnapshot
+        error: Error?) -> SystemProxyHelperHealthSnapshot
     {
         SystemProxyHelperHealthSnapshot(
-            registrationState: registrationState,
-            backgroundActivityAllowed: backgroundActivityAllowed,
+            helperInstalled: helperInstalled,
             processRunning: processRunning,
-            failureReason: self.helperFailureReason(for: error),
-            rawMessage: self.helperFailureMessage(error))
+            failureReason: error.map { self.helperFailureReason(for: $0) },
+            rawMessage: error.map { self.helperFailureMessage($0) })
     }
 
     private func helperFailureReason(for error: Error) -> SystemProxyHelperFailureReason {
@@ -342,14 +255,14 @@ struct SystemProxyService {
             return .helperNotBundled
         case .helperRequiresInstallToApplications:
             return .appNotInApplications
-        case .helperNeedsApproval:
-            return .backgroundActivityDisabled
         case .helperNotRegistered:
             return .helperNotRegistered
         case .helperStartTimedOut:
             return .helperStartTimedOut
-        case .helperInvalidSignature:
-            return .signatureMismatch
+        case .helperAuthorizationCancelled:
+            return .helperAuthorizationCancelled
+        case .helperInstallFailed:
+            return .helperInstallFailed
         case .helperConnectionFailed:
             return .helperConnectionFailed
         case .helperOperationFailed:
@@ -361,15 +274,9 @@ struct SystemProxyService {
 
     private func isHelperBundledInMainApp() -> Bool {
         let bundleURL = Bundle.main.bundleURL
-        let fileManager = FileManager.default
-
-        let plistURL = bundleURL
-            .appendingPathComponent("Contents/Library/LaunchDaemons", isDirectory: true)
-            .appendingPathComponent(ProxyHelperConstants.daemonPlistName, isDirectory: false)
-        let helperURL = bundleURL
-            .appendingPathComponent(ProxyHelperConstants.helperBundleProgram, isDirectory: false)
-
-        return fileManager.fileExists(atPath: plistURL.path) && fileManager.fileExists(atPath: helperURL.path)
+        return [ProxyHelperConstants.helperBundlePlist, ProxyHelperConstants.helperBundleProgram].allSatisfy {
+            FileManager.default.fileExists(atPath: bundleURL.appendingPathComponent($0).path)
+        }
     }
 
     private func isRunningFromApplicationsDirectory() -> Bool {
@@ -378,52 +285,6 @@ struct SystemProxyService {
             .standardizedFileURL
             .path
         return bundlePath.hasPrefix("/Applications/") && bundlePath.hasSuffix(".app")
-    }
-
-    private func attemptHelperRegistration() -> HelperRegistrationResult {
-        let daemonService = self.helperService()
-        if daemonService.status == .enabled {
-            return .ready
-        }
-
-        do {
-            try daemonService.register()
-        } catch {
-            if daemonService.status == .enabled {
-                return .ready
-            }
-            if daemonService.status == .requiresApproval || self.isLikelyApprovalError(error) {
-                return .needsApproval
-            }
-            return .failed(error.localizedDescription)
-        }
-
-        switch daemonService.status {
-        case .enabled:
-            return .ready
-        case .requiresApproval:
-            return .needsApproval
-        case .notRegistered, .notFound:
-            return .failed("status=\(daemonService.status.rawValue)")
-        @unknown default:
-            return .failed("status=\(daemonService.status.rawValue)")
-        }
-    }
-
-    private func isLikelyApprovalError(_ error: Error) -> Bool {
-        let normalized = error.localizedDescription.lowercased()
-        return normalized.contains("operation not permitted")
-            || normalized.contains("disallowed")
-            || normalized.contains("denied")
-            || normalized.contains("launch constraint")
-            || normalized.contains("background item")
-            || normalized.contains("approval")
-    }
-
-    private func reregisterHelper() async throws {
-        let daemonService = self.helperService()
-        try? await daemonService.unregister()
-        try self.ensureHelperRegistered()
     }
 
     private func triggerHelperDemandLaunchAndWait() async throws -> Bool {
@@ -466,14 +327,6 @@ struct SystemProxyService {
         return .failure(SystemProxyServiceError.helperOperationFailed(message ?? "Unknown helper error."))
     }
 
-    private func helperService() -> SMAppService {
-        SMAppService.daemon(plistName: ProxyHelperConstants.daemonPlistName)
-    }
-
-    private func openSystemSettingsLoginItemsIfNeeded() {
-        Self.systemSettingsOpenGate.openIfNeeded(minimumInterval: 60)
-    }
-
     private func isHelperProcessRunning() throws -> Bool {
         let result = try self.runProcessSynchronously(
             executable: "/usr/bin/pgrep",
@@ -486,49 +339,6 @@ struct SystemProxyService {
         default:
             throw SystemProxyServiceError.helperOperationFailed(result.combinedOutput)
         }
-    }
-
-    private func validateHelperSigningRequirements() throws {
-        let appURL = Bundle.main.bundleURL
-        let helperURL = appURL.appendingPathComponent(ProxyHelperConstants.helperBundleProgram, isDirectory: false)
-
-        let appTeam = self.signingTeamIdentifier(at: appURL)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let helperTeam = self.signingTeamIdentifier(at: helperURL)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let appHasTeam = !appTeam.isEmpty
-        let helperHasTeam = !helperTeam.isEmpty
-
-        if !appHasTeam, !helperHasTeam {
-            return
-        }
-
-        guard appHasTeam == helperHasTeam else {
-            throw SystemProxyServiceError.helperInvalidSignature(
-                "App/helper signing mode mismatch (one has TeamIdentifier, the other does not).")
-        }
-
-        guard appTeam == helperTeam else {
-            throw SystemProxyServiceError.helperInvalidSignature(
-                "App and helper TeamIdentifier mismatch (\(appTeam) != \(helperTeam)).")
-        }
-    }
-
-    private func signingTeamIdentifier(at url: URL) -> String? {
-        var staticCode: SecStaticCode?
-        guard SecStaticCodeCreateWithPath(url as CFURL, SecCSFlags(), &staticCode) == errSecSuccess,
-              let staticCode
-        else { return nil }
-
-        var info: CFDictionary?
-        guard SecCodeCopySigningInformation(
-            staticCode,
-            SecCSFlags(rawValue: kSecCSSigningInformation),
-            &info) == errSecSuccess,
-            let dict = info as? [String: Any]
-        else { return nil }
-
-        return dict[kSecCodeInfoTeamIdentifier as String] as? String
     }
 
     private func invokeStateQuery() async throws -> Bool {
@@ -670,11 +480,8 @@ struct SystemProxyService {
         do {
             return try await self.invokeHelperOnce(invoke)
         } catch {
-            guard self.isHelperConnectionFailure(error) else {
-                throw error
-            }
-            try self.ensureHelperRegistered()
-            try await self.ensureHelperProcessResponsive()
+            guard self.isHelperConnectionFailure(error) else { throw error }
+            _ = try? await self.triggerHelperDemandLaunchAndWait()
             return try await self.invokeHelperOnce(invoke)
         }
     }
@@ -718,7 +525,7 @@ struct SystemProxyService {
         }
     }
 
-    func clearSystemProxyBlocking(timeout: TimeInterval = 2.0) {
+    func clearBlocking(timeout: TimeInterval = 2.0) {
         let semaphore = DispatchSemaphore(value: 0)
 
         DispatchQueue.global(qos: .userInitiated).async { [self] in
@@ -746,52 +553,38 @@ struct SystemProxyService {
             machServiceName: ProxyHelperConstants.machServiceName,
             options: .privileged)
         connection.remoteObjectInterface = NSXPCInterface(with: ProxyHelperProtocol.self)
+        if let team = self.signingTeamIdentifier(at: Bundle.main.bundleURL) {
+            connection.setCodeSigningRequirement(
+                "anchor apple generic and certificate leaf[subject.OU] = \"\(team)\"")
+        }
         connection.activate()
         return connection
     }
-}
 
-@MainActor
-final class DefaultSystemProxyRepository: SystemProxyRepository {
-    private let service: SystemProxyService
-
-    init(service: SystemProxyService) {
-        self.service = service
+    private func validateHelperSigningRequirements() throws {
+        let helperURL = Bundle.main.bundleURL.appendingPathComponent(ProxyHelperConstants.helperBundleProgram)
+        let appTeam = self.signingTeamIdentifier(at: Bundle.main.bundleURL)
+        let helperTeam = self.signingTeamIdentifier(at: helperURL)
+        guard appTeam == helperTeam else {
+            throw SystemProxyServiceError.helperInstallFailed(
+                "App and helper Team ID mismatch (\(appTeam ?? "none") != \(helperTeam ?? "none")).")
+        }
     }
 
-    func apply(enabled: Bool, host: String, ports: SystemProxyPorts) async throws {
-        try await self.service.applySystemProxy(enabled: enabled, host: host, ports: ports)
-    }
+    private func signingTeamIdentifier(at url: URL) -> String? {
+        var staticCode: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(url as CFURL, SecCSFlags(), &staticCode) == errSecSuccess,
+              let staticCode
+        else { return nil }
 
-    func isEnabled() async throws -> Bool {
-        try await self.service.isSystemProxyEnabled()
-    }
+        var info: CFDictionary?
+        guard SecCodeCopySigningInformation(
+            staticCode,
+            SecCSFlags(rawValue: kSecCSSigningInformation),
+            &info) == errSecSuccess,
+            let dict = info as? [String: Any]
+        else { return nil }
 
-    func readActiveDisplay() async throws -> String? {
-        try await self.service.readSystemProxyActiveDisplay()
-    }
-
-    func readExceptionsList() async throws -> [String] {
-        try await self.service.readExceptionsList()
-    }
-
-    func setExceptionsList(_ exceptions: [String]) async throws {
-        try await self.service.setExceptionsList(exceptions)
-    }
-
-    func readHelperHealthSnapshot() async -> SystemProxyHelperHealthSnapshot {
-        await self.service.readHelperHealthSnapshot()
-    }
-
-    func isConfigured(host: String, ports: SystemProxyPorts) async throws -> Bool {
-        try await self.service.isSystemProxyConfigured(host: host, ports: ports)
-    }
-
-    func warmUpHelperIfPossible() async {
-        await self.service.warmUpHelperIfPossible()
-    }
-
-    func clearBlocking(timeout: TimeInterval = 2.0) {
-        self.service.clearSystemProxyBlocking(timeout: timeout)
+        return dict[kSecCodeInfoTeamIdentifier as String] as? String
     }
 }

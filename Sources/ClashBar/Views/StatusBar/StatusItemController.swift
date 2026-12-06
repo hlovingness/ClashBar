@@ -5,13 +5,6 @@ import SwiftUI
 // swiftlint:disable:next type_name
 private typealias T = MenuBarLayoutTokens
 
-private struct StatusItemRenderKey: Equatable {
-    let mode: StatusBarDisplayMode
-    let symbolName: String?
-    let speedLines: MenuBarSpeedLines?
-    let isRunning: Bool
-}
-
 private final class FloatingPanel: NSPanel {
     override var canBecomeKey: Bool {
         true
@@ -225,9 +218,9 @@ final class StatusItemController: NSObject {
     private var bannerCancellable: AnyCancellable?
     private var refreshWorkItem: DispatchWorkItem?
     private var pendingDisplay: MenuBarDisplay?
-    private var pendingRenderKey: StatusItemRenderKey?
+    private var pendingRenderKey: MenuBarDisplay?
     private var lastDisplayRefreshAt: Date = .distantPast
-    private var lastRenderedKey: StatusItemRenderKey?
+    private var lastRenderedKey: MenuBarDisplay?
     private var globalEventMonitor: Any?
     private var screenParametersObserver: Any?
     private var lockedPanelOriginX: CGFloat?
@@ -264,7 +257,7 @@ final class StatusItemController: NSObject {
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: true)
-        self.statusContentView = StatusItemContentView(frame: .zero)
+        self.statusContentView = StatusItemContentView()
 
         super.init()
 
@@ -398,25 +391,11 @@ final class StatusItemController: NSObject {
     private func configureStatusItem() {
         guard let button = statusItem.button else { return }
 
-        button.image = Self.makeTransparentPlaceholderImage()
         button.title = ""
+        button.imagePosition = .imageOnly
         button.target = self
         button.action = #selector(self.togglePopover(_:))
         button.sendAction(on: [.leftMouseUp])
-
-        self.statusContentView.frame = button.bounds
-        self.statusContentView.autoresizingMask = [.width, .height]
-        button.addSubview(self.statusContentView)
-    }
-
-    private static func makeTransparentPlaceholderImage() -> NSImage {
-        let size = NSSize(width: 1, height: 1)
-        let image = NSImage(size: size)
-        image.lockFocus()
-        NSColor.clear.setFill()
-        NSRect(origin: .zero, size: size).fill()
-        image.unlockFocus()
-        return image
     }
 
     private func bindSession() {
@@ -484,10 +463,11 @@ final class StatusItemController: NSObject {
         self.lastDisplayRefreshAt = Date()
     }
 
-    private func refreshDisplay(_ display: MenuBarDisplay, renderKey: StatusItemRenderKey) {
+    private func refreshDisplay(_ display: MenuBarDisplay, renderKey: MenuBarDisplay) {
         guard renderKey != self.lastRenderedKey else { return }
 
         self.statusContentView.apply(display: display)
+        self.statusItem.button?.image = self.statusContentView.image
         let requiredWidth = self.statusContentView.requiredWidth
         if abs(self.statusItem.length - requiredWidth) > 0.5 {
             self.statusItem.length = requiredWidth
@@ -536,29 +516,14 @@ final class StatusItemController: NSObject {
         }
     }
 
-    private func renderKey(for display: MenuBarDisplay) -> StatusItemRenderKey {
-        let shouldTrackSymbol = !self.statusContentView.usesBrandIcon
-        let symbolName = shouldTrackSymbol ? display.symbolName : nil
-        switch display.mode {
-        case .iconOnly:
-            return StatusItemRenderKey(
-                mode: .iconOnly,
-                symbolName: symbolName,
-                speedLines: nil,
-                isRunning: display.isRunning)
-        case .iconAndSpeed:
-            return StatusItemRenderKey(
-                mode: .iconAndSpeed,
-                symbolName: symbolName,
-                speedLines: display.speedLines,
-                isRunning: display.isRunning)
-        case .speedOnly:
-            return StatusItemRenderKey(
-                mode: .speedOnly,
-                symbolName: nil,
-                speedLines: display.speedLines,
-                isRunning: display.isRunning)
-        }
+    private func renderKey(for display: MenuBarDisplay) -> MenuBarDisplay {
+        guard self.statusContentView.usesBrandIcon else { return display }
+        return MenuBarDisplay(
+            mode: display.mode,
+            symbolName: nil,
+            speedLines: display.speedLines,
+            isRunning: display.isRunning,
+            isTunEnabled: display.isTunEnabled)
     }
 
     private func startGlobalMonitor() {

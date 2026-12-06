@@ -54,7 +54,7 @@ extension AppViewModel {
             syncingKey: "system-proxy-exceptions",
             successMessage: tr("app.settings.saved.system_proxy_exceptions"))
         {
-            try await self.systemProxyRepository.setExceptionsList(normalized)
+            try await self.systemProxyService.setExceptionsList(normalized)
         }
 
         guard success else { return }
@@ -66,7 +66,7 @@ extension AppViewModel {
         guard !self.hasPendingSystemProxyExceptionsChanges else { return }
 
         do {
-            let values = try await self.systemProxyRepository.readExceptionsList()
+            let values = try await self.systemProxyService.readExceptionsList()
             let normalized = self.normalizedSystemProxyExceptionValues(values)
             guard overwriteEmpty || !normalized.isEmpty else { return }
             self.replaceSystemProxyExceptionsDraft(with: normalized)
@@ -78,7 +78,7 @@ extension AppViewModel {
     }
 
     func applyCurrentSystemProxyExceptionsIfNeeded() async throws {
-        try await self.systemProxyRepository.setExceptionsList(self.currentSystemProxyExceptionValues())
+        try await self.systemProxyService.setExceptionsList(self.currentSystemProxyExceptionValues())
     }
 
     var isSystemProxyUsingRemoteCore: Bool {
@@ -114,7 +114,7 @@ extension AppViewModel {
     }
 
     func resetSystemProxyObservedState() {
-        self.systemProxyBackgroundActivityAllowed = nil
+        self.systemProxyHelperInstalled = nil
         self.systemProxyHelperProcessRunning = nil
         self.systemProxyHelperFailureReason = nil
         self.systemProxyHelperFailureMessage = nil
@@ -127,7 +127,7 @@ extension AppViewModel {
         let previousReason = self.systemProxyHelperFailureReason
         let previousMessage = self.systemProxyHelperFailureMessage
 
-        self.systemProxyBackgroundActivityAllowed = snapshot.backgroundActivityAllowed
+        self.systemProxyHelperInstalled = snapshot.helperInstalled
         self.systemProxyHelperProcessRunning = snapshot.processRunning
         self.systemProxyHelperFailureReason = snapshot.failureReason
         self.systemProxyHelperFailureMessage = snapshot.rawMessage
@@ -145,23 +145,19 @@ extension AppViewModel {
     }
 
     func applySystemProxy(enabled: Bool, host: String, ports: SystemProxyPorts) async throws {
-        try await self.systemProxyRepository.apply(enabled: enabled, host: host, ports: ports)
+        try await self.systemProxyService.apply(enabled: enabled, host: host, ports: ports)
     }
 
     func readSystemProxyEnabledState() async throws -> Bool {
-        try await self.systemProxyRepository.isEnabled()
+        try await self.systemProxyService.isEnabled()
     }
 
     func readSystemProxyActiveDisplay() async throws -> String? {
-        try await self.systemProxyRepository.readActiveDisplay()
-    }
-
-    func readSystemProxyExceptions() async throws -> [String] {
-        try await self.systemProxyRepository.readExceptionsList()
+        try await self.systemProxyService.readActiveDisplay()
     }
 
     func isSystemProxyConfigured(host: String, ports: SystemProxyPorts) async throws -> Bool {
-        try await self.systemProxyRepository.isConfigured(host: host, ports: ports)
+        try await self.systemProxyService.isConfigured(host: host, ports: ports)
     }
 
     func refreshSystemProxyHelperStatus() async {
@@ -169,7 +165,7 @@ extension AppViewModel {
             self.resetSystemProxyObservedState()
             return
         }
-        let snapshot = await self.systemProxyRepository.readHelperHealthSnapshot()
+        let snapshot = await self.systemProxyService.readHelperHealthSnapshot()
         self.applyHelperHealthSnapshot(snapshot)
     }
 
@@ -184,34 +180,40 @@ extension AppViewModel {
 
         Task { [weak self] in
             guard let self else { return }
-
-            let previousHealth = await self.systemProxyRepository.readHelperHealthSnapshot()
-            await self.systemProxyRepository.warmUpHelperIfPossible()
             await self.refreshSystemProxyHelperStatus()
-
-            let shouldRefreshProxyStatus = self.isSystemProxyEnabled
-                || previousHealth.registrationState == .requiresApproval
-                || previousHealth.failureReason == .backgroundActivityDisabled
-                || previousHealth.failureReason == .helperNotRegistered
-
-            if shouldRefreshProxyStatus {
+            if self.isSystemProxyEnabled {
                 await self.refreshSystemProxyStatus()
             }
         }
     }
 
     func systemProxyPorts(from config: ConfigSnapshot) -> SystemProxyPorts {
-        ResolveSystemProxyPortsUseCase().execute(
+        Self.resolveSystemProxyPorts(
             mixedPort: config.mixedPort,
             httpPort: config.port,
             socksPort: config.socksPort)
     }
 
     func currentSystemProxyPortsFromState() -> SystemProxyPorts {
-        ResolveSystemProxyPortsUseCase().execute(
+        Self.resolveSystemProxyPorts(
             mixedPort: mixedPort,
             httpPort: port,
             socksPort: socksPort)
+    }
+
+    static func resolveSystemProxyPorts(mixedPort: Int?, httpPort: Int?, socksPort: Int?) -> SystemProxyPorts {
+        func normalizedPort(_ value: Int?) -> Int? {
+            guard let value, (1...65535).contains(value) else { return nil }
+            return value
+        }
+        if let mixed = normalizedPort(mixedPort) {
+            return SystemProxyPorts(httpPort: mixed, httpsPort: mixed, socksPort: mixed)
+        }
+        let resolvedHTTPPort = normalizedPort(httpPort)
+        return SystemProxyPorts(
+            httpPort: resolvedHTTPPort,
+            httpsPort: resolvedHTTPPort,
+            socksPort: normalizedPort(socksPort))
     }
 
     func resolveSystemProxyTargetFromRuntimeConfig() async throws -> (host: String, ports: SystemProxyPorts) {
@@ -297,14 +299,10 @@ extension AppViewModel {
         case .invalidPort: return tr("app.system_proxy.error.invalid_port")
         case .helperNotBundled: return tr("app.system_proxy.error.helper_not_bundled")
         case .helperRequiresInstallToApplications: return tr("app.system_proxy.error.helper_install_location")
-        case .helperNeedsApproval: return tr("app.system_proxy.error.helper_needs_approval")
         case .helperStartTimedOut: return tr("app.system_proxy.error.helper_start_timed_out")
-        case let .helperNotRegistered(message):
-            if let message, !message.isEmpty {
-                return tr("app.system_proxy.error.helper_not_registered_with_detail", message)
-            }
-            return tr("app.system_proxy.error.helper_not_registered")
-        case let .helperInvalidSignature(message): return tr("app.system_proxy.error.helper_invalid_signature", message)
+        case .helperAuthorizationCancelled: return tr("app.system_proxy.error.helper_authorization_cancelled")
+        case .helperNotRegistered: return tr("app.system_proxy.error.helper_not_registered")
+        case let .helperInstallFailed(message): return tr("app.system_proxy.error.helper_install_failed", message)
         case let .helperConnectionFailed(message): return tr("app.system_proxy.error.helper_connection_failed", message)
         case let .helperOperationFailed(message): return tr("app.system_proxy.error.helper_operation_failed", message)
         }
@@ -317,10 +315,10 @@ extension AppViewModel {
         case .invalidPort: return tr("app.system_proxy.alert.invalid_port")
         case .helperNotBundled: return tr("app.system_proxy.alert.helper_not_bundled")
         case .helperRequiresInstallToApplications: return tr("app.system_proxy.alert.helper_install_location")
-        case .helperNeedsApproval: return tr("app.system_proxy.alert.background_activity_disabled")
         case .helperNotRegistered: return tr("app.system_proxy.alert.helper_not_registered")
         case .helperStartTimedOut: return tr("app.system_proxy.alert.helper_start_timed_out")
-        case .helperInvalidSignature: return tr("app.system_proxy.alert.helper_invalid_signature")
+        case .helperAuthorizationCancelled: return tr("app.system_proxy.alert.helper_authorization_cancelled")
+        case .helperInstallFailed: return tr("app.system_proxy.alert.helper_install_failed")
         case .helperConnectionFailed: return tr("app.system_proxy.alert.helper_connection_failed")
         case .helperOperationFailed: return tr("app.system_proxy.alert.helper_operation_failed")
         }
@@ -328,14 +326,14 @@ extension AppViewModel {
 
     private func systemProxyFailureReasonMessage(for reason: SystemProxyHelperFailureReason) -> String {
         switch reason {
-        case .backgroundActivityDisabled: tr("app.system_proxy.alert.background_activity_disabled")
         case .helperNotRegistered: tr("app.system_proxy.alert.helper_not_registered")
         case .helperStartTimedOut: tr("app.system_proxy.alert.helper_start_timed_out")
         case .helperConnectionFailed: tr("app.system_proxy.alert.helper_connection_failed")
         case .helperOperationFailed: tr("app.system_proxy.alert.helper_operation_failed")
         case .appNotInApplications: tr("app.system_proxy.alert.helper_install_location")
         case .helperNotBundled: tr("app.system_proxy.alert.helper_not_bundled")
-        case .signatureMismatch: tr("app.system_proxy.alert.helper_invalid_signature")
+        case .helperAuthorizationCancelled: tr("app.system_proxy.alert.helper_authorization_cancelled")
+        case .helperInstallFailed: tr("app.system_proxy.alert.helper_install_failed")
         case .unknown: tr("app.system_proxy.alert.unknown")
         }
     }
